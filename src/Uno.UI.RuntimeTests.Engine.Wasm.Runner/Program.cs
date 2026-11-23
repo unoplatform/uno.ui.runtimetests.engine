@@ -266,7 +266,12 @@ class Program
 			Log.Info($"Writing the results of the {progress.CompletedCount} completed test(s) and a '{failureName}' failure to {output.FullName}...");
 			await File.WriteAllTextAsync(output.FullName, progress.ToNUnitXml(failureName, failureMessage), CancellationToken.None);
 		}
-		catch (Exception ex)
+		// Other (unexpected) exceptions are reported by RunTests, which also returns 1
+		catch (IOException ex)
+		{
+			Log.Error($"Failed to write the results to {output.FullName}: {ex.Message}");
+		}
+		catch (UnauthorizedAccessException ex)
 		{
 			Log.Error($"Failed to write the results to {output.FullName}: {ex.Message}");
 		}

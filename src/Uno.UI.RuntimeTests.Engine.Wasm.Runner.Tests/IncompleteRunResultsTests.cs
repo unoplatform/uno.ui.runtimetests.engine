@@ -175,8 +175,10 @@ public class IncompleteRunResultsTests
 			using var client = new HttpClient();
 			var url = $"http://localhost:{port}/progress";
 
-			using var valid = await client.PostAsync(url, new StringContent(TwoResults, Encoding.UTF8, "application/json"));
-			using var invalid = await client.PostAsync(url, new StringContent("not json", Encoding.UTF8, "application/json"));
+			using var validContent = new StringContent(TwoResults, Encoding.UTF8, "application/json");
+			using var valid = await client.PostAsync(url, validContent);
+			using var invalidContent = new StringContent("not json", Encoding.UTF8, "application/json");
+			using var invalid = await client.PostAsync(url, invalidContent);
 
 			Assert.AreEqual(HttpStatusCode.OK, valid.StatusCode);
 			Assert.AreEqual(HttpStatusCode.BadRequest, invalid.StatusCode);
