@@ -386,7 +386,7 @@ jobs:
 
 #### Results of incomplete runs
 
-The app streams the test results to the runner while the tests run. If the run does not complete, the runner still writes the `--output` file, so that CI can publish it. The file contains the results of the completed tests, followed by a failed test case that says why the run did not complete, and which test was running at that time:
+The app streams the test results to the runner while the tests run. If the run does not complete, the runner still writes the `--output` file, so that CI can publish it. The file contains the results received so far, followed by a failed test case that says why the run did not complete, and which test was running at that time:
 
 | Test case | Reason |
 |-----------|--------|
@@ -394,7 +394,7 @@ The app streams the test results to the runner while the tests run. If the run d
 | `WasmRunner.BrowserExited` | The browser exited before posting the results |
 | `WasmRunner.Canceled` | The run was canceled (Ctrl+C or SIGTERM) |
 
-The runner still exits with code `1`. The file uses the NUnit format of the results of a complete run. If the app was built with an older version of the engine, which does not stream its results, the file only contains the failed test case.
+A test that completed just before the run stopped can be missing, if its result was still being sent. The runner still exits with code `1`. The file uses the NUnit format of the results of a complete run. If the app was built with an older version of the engine, which does not stream its results, the file only contains the failed test case.
 
 #### AOT Profile Extraction
 

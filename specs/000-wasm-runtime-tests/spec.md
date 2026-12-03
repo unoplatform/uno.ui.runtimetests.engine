@@ -33,12 +33,13 @@ When set, results are POSTed to this URL instead of (or in addition to) writing 
 
 When `UNO_RUNTIME_TESTS_PROGRESS_URL` is set, `TestRunProgressReporter` POSTs the test results to it as soon as they are reported, so that the runner can still write the results of the completed tests when the run does not complete (issue [#220](https://github.com/unoplatform/uno.ui.runtimetests.engine/issues/220)).
 
-Each request is a JSON object with the results reported since the previous request, and the test case that is currently running:
+Each request is a JSON object with the results reported since the previous request, the number of results sent before them (`index`), and the test case that is currently running:
 
 ```json
 {
   "assembly": "My.App",
   "running": "When_Something()",
+  "index": 0,
   "results": [
     { "name": "Is_Sane()", "result": "Passed", "duration": 0.002, "message": null }
   ]
@@ -46,7 +47,8 @@ Each request is a JSON object with the results reported since the previous reque
 ```
 
 - At most one request is in flight: the results reported meanwhile are sent together by the next one.
-- A failed request is sent again after 1 second, with the results reported meanwhile. After 3 consecutive failures, the progress is no longer reported, and the run continues.
+- A failed request is sent again, with the same `index` and the results reported meanwhile, after 1, 2, 4 and 8 seconds. After 5 consecutive failures, the progress is no longer reported, and the run continues.
+- A request can fail on the app side after the runner received it (e.g. the connection is reset before the response). The runner then ignores the results it already received, based on `index`, so that they are not written twice. It also ignores a request older than the results it has.
 - Secondary apps do not report their progress: the primary app reports their results.
 
 ## Implementation

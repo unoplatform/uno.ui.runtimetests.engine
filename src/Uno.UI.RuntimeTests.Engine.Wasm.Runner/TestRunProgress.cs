@@ -46,13 +46,19 @@ internal sealed class TestRunProgress
 	}
 
 	/// <summary>
-	/// Applies a progress update posted by the app: <c>{ "assembly": "...", "running": "..." | null, "results": [ { "name", "result", "duration", "message" } ] }</c>.
+	/// Applies a progress update posted by the app: <c>{ "assembly": "...", "running": "..." | null, "index": 0, "results": [ { "name", "result", "duration", "message" } ] }</c>,
+	/// where <c>index</c> is the number of results the app sent before these ones.
 	/// </summary>
+	/// <remarks>
+	/// The app sends a request again when it does not get the response, even if the request was received:
+	/// the results that were already received are then ignored, based on their index.
+	/// </remarks>
 	/// <exception cref="JsonException">The update is not valid; it is then ignored.</exception>
 	public void Apply(string json)
 	{
 		string? assemblyName;
 		string? runningTest;
+		int? index = null;
 		var results = new List<CompletedTestCase>();
 
 		using (var document = JsonDocument.Parse(json))
@@ -65,6 +71,13 @@ internal sealed class TestRunProgress
 
 			assemblyName = GetString(root, "assembly");
 			runningTest = GetString(root, "running");
+
+			if (root.TryGetProperty("index", out var indexElement) && indexElement.ValueKind != JsonValueKind.Null)
+			{
+				index = indexElement.ValueKind == JsonValueKind.Number && indexElement.TryGetInt32(out var value) && value >= 0
+					? value
+					: throw new JsonException("'index' must be a non-negative integer.");
+			}
 
 			if (root.TryGetProperty("results", out var resultsElement))
 			{
@@ -82,8 +95,10 @@ internal sealed class TestRunProgress
 
 					var name = GetString(item, "name") ?? throw new JsonException("A result has no 'name'.");
 					var result = GetString(item, "result") ?? throw new JsonException($"The result of '{name}' has no 'result'.");
-					var duration = item.TryGetProperty("duration", out var durationElement) && durationElement.ValueKind == JsonValueKind.Number
-						? durationElement.GetDouble()
+					var duration = item.TryGetProperty("duration", out var durationElement) && durationElement.ValueKind != JsonValueKind.Null
+						? durationElement.ValueKind == JsonValueKind.Number
+							? durationElement.GetDouble()
+							: throw new JsonException($"The 'duration' of '{name}' must be a number.")
 						: 0;
 
 					results.Add(new CompletedTestCase(name, result, duration, GetString(item, "message")));
@@ -93,9 +108,17 @@ internal sealed class TestRunProgress
 
 		lock (_gate)
 		{
+			// Without an index (not sent by the engine), all the results are new
+			var received = _completed.Count;
+			if (index is { } first && first + results.Count < received)
+			{
+				// An older request received after a newer one: its results and running test are outdated
+				return;
+			}
+
 			_assemblyName = assemblyName ?? _assemblyName;
 			_runningTest = runningTest;
-			_completed.AddRange(results);
+			_completed.AddRange(index is { } start && start < received ? results.Skip(received - start) : results);
 		}
 	}
 

@@ -49,6 +49,10 @@ public class IncompleteRunResultsTests
 	[DataRow("""{ "running": 42 }""")]
 	[DataRow("""{ "running": "Test_\ud83d()" }""")] // Escaped lone surrogate
 	[DataRow("""{ "results": [ { "name": "Test_\ud83d()", "result": "Passed" } ] }""")]
+	[DataRow("""{ "results": [ { "name": "Test_D()", "result": "Passed", "duration": "1.5" } ] }""")]
+	[DataRow("""{ "index": "2" }""")]
+	[DataRow("""{ "index": -1 }""")]
+	[DataRow("""{ "index": 1.5 }""")]
 	public void Apply_InvalidUpdate_ThrowsAndChangesNothing(string update)
 	{
 		var progress = new TestRunProgress();
@@ -59,6 +63,44 @@ public class IncompleteRunResultsTests
 
 		Assert.AreEqual(2, progress.CompletedCount, "An invalid update must not be partially applied");
 		Assert.AreEqual("Test_C()", progress.RunningTest);
+	}
+
+	[TestMethod]
+	public void Apply_ResultsAlreadyReceived_AreIgnored()
+	{
+		var progress = new TestRunProgress();
+		progress.Apply("""{ "index": 0, "running": "Test_B()", "results": [ { "name": "Test_A()", "result": "Passed" } ] }""");
+
+		// Sent again with the results reported meanwhile, as the app did not get the response of the first request
+		progress.Apply("""{ "index": 0, "running": "Test_C()", "results": [ { "name": "Test_A()", "result": "Passed" }, { "name": "Test_B()", "result": "Failed" } ] }""");
+
+		var document = XDocument.Parse(progress.ToNUnitXml("WasmRunner.Timeout", "Timed out."));
+		var names = document.Descendants("test-case").Select(testCase => (string?)testCase.Attribute("name"));
+		Assert.AreEqual("Test_A(), Test_B(), WasmRunner.Timeout", string.Join(", ", names), "Each result is written once");
+		Assert.AreEqual("Test_C()", progress.RunningTest);
+	}
+
+	[TestMethod]
+	public void Apply_OutdatedUpdate_IsIgnored()
+	{
+		var progress = new TestRunProgress();
+		progress.Apply("""{ "index": 0, "running": "Test_C()", "results": [ { "name": "Test_A()", "result": "Passed" }, { "name": "Test_B()", "result": "Passed" } ] }""");
+
+		// An older request, received after the newer one
+		progress.Apply("""{ "index": 0, "running": "Test_B()", "results": [ { "name": "Test_A()", "result": "Passed" } ] }""");
+
+		Assert.AreEqual(2, progress.CompletedCount);
+		Assert.AreEqual("Test_C()", progress.RunningTest, "An outdated update must not change the running test");
+	}
+
+	[TestMethod]
+	public void Apply_WithoutIndex_AppendsAllResults()
+	{
+		var progress = new TestRunProgress();
+		progress.Apply(TwoResults);
+		progress.Apply(TwoResults);
+
+		Assert.AreEqual(4, progress.CompletedCount);
 	}
 
 	[TestMethod]

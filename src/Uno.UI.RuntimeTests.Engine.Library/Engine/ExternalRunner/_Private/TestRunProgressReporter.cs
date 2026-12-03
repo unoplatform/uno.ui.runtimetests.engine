@@ -19,20 +19,25 @@ namespace Uno.UI.RuntimeTests.Engine;
 /// </summary>
 /// <remarks>
 /// At most one request is in flight: the results reported meanwhile are sent together by the next one.
-/// Each request is a JSON object: <c>{ "assembly": "...", "running": "..." | null, "results": [ { "name", "result", "duration", "message" } ] }</c>,
-/// where <c>running</c> is the test case that is currently running, and <c>results</c> are the results reported since the previous request.
+/// Each request is a JSON object: <c>{ "assembly": "...", "running": "..." | null, "index": 0, "results": [ { "name", "result", "duration", "message" } ] }</c>,
+/// where <c>running</c> is the test case that is currently running, <c>results</c> are the results reported since the previous request,
+/// and <c>index</c> is the number of results sent before them, which lets the runner ignore the results it already received
+/// (when a request it received is sent again because the app did not get the response).
+/// The test engine may report from any thread: the state is only accessed under the lock, and a single loop sends the requests.
 /// </remarks>
 internal sealed class TestRunProgressReporter
 {
-	private const int MaxConsecutiveFailures = 3;
-	private static readonly TimeSpan RetryDelay = TimeSpan.FromSeconds(1);
+	// A failed request is sent again after 1s, 2s, 4s and 8s: progress reporting only stops if the runner is unreachable for about 15s
+	private const int MaxConsecutiveFailures = 5;
 
 	private readonly object _gate = new();
 	private readonly string _url;
 	private readonly string? _assemblyName;
 	private readonly Func<string, byte[], Task<bool>> _post;
+	private readonly Func<TimeSpan, Task> _delay;
 	private readonly List<TestCaseResult> _pending = new();
 	private string? _runningTest;
+	private int _sentCount;
 	private bool _hasChanges;
 	private bool _isSending;
 	private bool _isDisabled;
@@ -43,16 +48,18 @@ internal sealed class TestRunProgressReporter
 	{
 	}
 
-	internal TestRunProgressReporter(string url, string? assemblyName, Func<string, byte[], Task<bool>> post)
+	internal TestRunProgressReporter(string url, string? assemblyName, Func<string, byte[], Task<bool>> post, Func<TimeSpan, Task>? delay = null)
 	{
 		_url = url;
 		_assemblyName = assemblyName;
 		_post = post;
+		_delay = delay ?? (duration => Task.Delay(duration));
 	}
 
 	/// <summary>
 	/// Completes when no request is in flight and nothing remains to be sent.
 	/// </summary>
+	/// <remarks>For tests only: read without the lock, so the results must be reported from a single thread.</remarks>
 	internal Task Idle { get; private set; } = Task.CompletedTask;
 
 	/// <summary>
@@ -95,10 +102,9 @@ internal sealed class TestRunProgressReporter
 			}
 
 			_pending.Add(result);
-			if (_runningTest == result.TestName)
-			{
-				_runningTest = null;
-			}
+			// The engine runs the test cases one at a time, so the running one completed.
+			// Not compared by name: a result reported while no test case is running (e.g. a cleanup failure) has another name anyway.
+			_runningTest = null;
 			_hasChanges = true;
 		}
 
@@ -128,6 +134,7 @@ internal sealed class TestRunProgressReporter
 		{
 			TestCaseResult[] batch;
 			string? runningTest;
+			int index;
 			lock (_gate)
 			{
 				if (!_hasChanges || _isDisabled)
@@ -139,13 +146,14 @@ internal sealed class TestRunProgressReporter
 				batch = _pending.ToArray();
 				_pending.Clear();
 				runningTest = _runningTest;
+				index = _sentCount;
 				_hasChanges = false;
 			}
 
 			bool success;
 			try
 			{
-				success = await _post(_url, Serialize(_assemblyName, runningTest, batch)).ConfigureAwait(false);
+				success = await _post(_url, Serialize(_assemblyName, runningTest, index, batch)).ConfigureAwait(false);
 			}
 			catch (Exception error)
 			{
@@ -153,14 +161,16 @@ internal sealed class TestRunProgressReporter
 				success = false;
 			}
 
-			if (success)
-			{
-				_consecutiveFailures = 0;
-				continue;
-			}
-
+			TimeSpan retryDelay;
 			lock (_gate)
 			{
+				if (success)
+				{
+					_sentCount += batch.Length;
+					_consecutiveFailures = 0;
+					continue;
+				}
+
 				if (++_consecutiveFailures >= MaxConsecutiveFailures)
 				{
 					LogError($"Failed to report the test progress {MaxConsecutiveFailures} times in a row, no longer reporting it to {_url}.");
@@ -170,16 +180,17 @@ internal sealed class TestRunProgressReporter
 					return;
 				}
 
-				// Send these results again with the next request
+				// Send these results again with the next request, which has the same index
 				_pending.InsertRange(0, batch);
 				_hasChanges = true;
+				retryDelay = TimeSpan.FromSeconds(Math.Pow(2, _consecutiveFailures - 1));
 			}
 
-			await Task.Delay(RetryDelay).ConfigureAwait(false);
+			await _delay(retryDelay).ConfigureAwait(false);
 		}
 	}
 
-	internal static byte[] Serialize(string? assemblyName, string? runningTest, IReadOnlyList<TestCaseResult> results)
+	internal static byte[] Serialize(string? assemblyName, string? runningTest, int index, IReadOnlyList<TestCaseResult> results)
 	{
 		using var stream = new MemoryStream();
 		using (var writer = new Utf8JsonWriter(stream))
@@ -187,6 +198,7 @@ internal sealed class TestRunProgressReporter
 			writer.WriteStartObject();
 			writer.WriteString("assembly", assemblyName);
 			writer.WriteString("running", runningTest);
+			writer.WriteNumber("index", index);
 			writer.WriteStartArray("results");
 			foreach (var result in results)
 			{
