@@ -1,6 +1,7 @@
 using System.CommandLine;
 using System.Diagnostics;
 using System.Net;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
 using Spectre.Console;
@@ -293,6 +294,24 @@ class Program
 		int? totalShards,
 		CancellationToken cancellationToken)
 	{
+		// System.CommandLine (beta4) only handles SIGTERM (e.g. docker stop, a canceled CI job) through AppDomain.ProcessExit,
+		// which does not keep the runner alive on Linux: cancel the run like Ctrl+C instead, so that the results are still written.
+		using var terminationCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+		using var sigtermRegistration = PosixSignalRegistration.Create(PosixSignal.SIGTERM, context =>
+		{
+			context.Cancel = true; // The runner exits once the results are written
+			Log.Warning("Received SIGTERM, canceling the test execution...");
+			try
+			{
+				terminationCts.Cancel();
+			}
+			catch (ObjectDisposedException)
+			{
+				// Received while the run was completing
+			}
+		});
+		cancellationToken = terminationCts.Token;
+
 		AnsiConsole.MarkupLine("[bold blue]Uno Platform WASM Runtime Tests Runner[/]");
 		AnsiConsole.WriteLine();
 		Log.Detail("App path", appPath.FullName);
