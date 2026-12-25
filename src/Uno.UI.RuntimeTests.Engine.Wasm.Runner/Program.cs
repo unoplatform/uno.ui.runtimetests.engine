@@ -474,15 +474,13 @@ class Program
 
 		Log.Detail("Browser", browserPath);
 
-		// Build browser arguments
-		// Create a unique temp directory for each run to ensure fresh browser state (no cached data)
-		var tempUserDataDir = Path.Combine(Path.GetTempPath(), $"uno-wasm-runner-{Guid.NewGuid():N}");
-		Directory.CreateDirectory(tempUserDataDir);
+		// Dispose the profile after the browser shutdown in the finally block.
+		await using var profile = new BrowserProfile();
 
 		var browserArgs = new List<string>
 		{
 			testUrl,
-			$"--user-data-dir={tempUserDataDir}", // Fresh profile for each run to avoid cached data
+			$"--user-data-dir=\"{profile.Path}\"",
 			"--no-first-run",
 			"--no-default-browser-check",
 			"--disable-background-networking",
